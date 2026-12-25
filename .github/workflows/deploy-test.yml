@@ -86,11 +86,7 @@ jobs:
           echo "Installing Podman and podman-compose..."
           sudo apt-get update -qy
           sudo apt-get install -y -q podman
-          sudo pip3 install --no-cache-dir --break-system-packages podman-compose || pip install --no-cache-dir podman-compose
-          PODMAN_COMPOSE_BIN="$(which podman-compose || find /home/runner -name podman-compose -type f 2>/dev/null | head -n 1)"
-          if [ -n "${PODMAN_COMPOSE_BIN}" ]; then
-            sudo ln -sf "${PODMAN_COMPOSE_BIN}" /usr/local/bin/podman-compose
-          fi
+          sudo pip3 install --no-cache-dir --break-system-packages podman-compose
           podman --version
           sudo podman-compose --version
 

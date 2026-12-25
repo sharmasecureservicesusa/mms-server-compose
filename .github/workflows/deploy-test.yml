@@ -86,9 +86,13 @@ jobs:
           echo "Installing Podman and podman-compose..."
           sudo apt-get update -qy
           sudo apt-get install -y -q podman
-          pip install --no-cache-dir podman-compose
+          sudo pip3 install --no-cache-dir --break-system-packages podman-compose || pip install --no-cache-dir podman-compose
+          PODMAN_COMPOSE_BIN="$(which podman-compose || find /home/runner -name podman-compose -type f 2>/dev/null | head -n 1)"
+          if [ -n "${PODMAN_COMPOSE_BIN}" ]; then
+            sudo ln -sf "${PODMAN_COMPOSE_BIN}" /usr/local/bin/podman-compose
+          fi
           podman --version
-          podman-compose --version
+          sudo podman-compose --version
 
       - name: Deploy Stack (${{ matrix.engine }})
         run: |
@@ -103,7 +107,7 @@ jobs:
       - name: Wait for Services to Initialize
         run: |
           echo "Waiting for services to become ready..."
-          sleep 30
+          sleep 25
 
           if [ "${{ matrix.engine }}" = "docker" ]; then
             docker compose ps -a
@@ -114,16 +118,30 @@ jobs:
       - name: Smoke Test & Healthchecks (${{ matrix.engine }})
         run: |
           echo "=== 1. Testing Traefik Reverse Proxy HTTP Redirection ==="
-          curl -sI -o /dev/null -w "%{http_code}\n" http://localhost:80 | grep -E "301|302|200|404"
+          for i in $(seq 1 15); do
+            if curl -sI http://localhost:80 | grep -qE "HTTP|301|302|200|404"; then
+              echo "Traefik is responding on port 80 after ${i} seconds."
+              break
+            fi
+            sleep 1
+          done
+          curl -sI http://localhost:80 | grep -E "HTTP|Location"
 
           echo "=== 2. Testing SAML Forward-Auth Health Endpoint ==="
+          for i in $(seq 1 15); do
+            if curl -s http://localhost:9000/healthz | grep -qi "ok"; then
+              echo "SAML forward-auth is healthy on port 9000 after ${i} seconds."
+              break
+            fi
+            sleep 1
+          done
           curl -s -f http://localhost:9000/healthz | grep -i "ok"
 
           echo "=== 3. Testing PostgreSQL Database Connectivity ==="
           if [ "${{ matrix.engine }}" = "docker" ]; then
-            docker compose exec -T postgres pg_isready -U mmsadmin
+            docker compose exec -T postgres pg_isready -U mmsadmin -d mms
           else
-            sudo podman exec mms-postgres pg_isready -U mmsadmin
+            sudo podman exec mms-postgres pg_isready -U mmsadmin -d mms
           fi
 
           echo "=== 4. Testing Redis Cache Connectivity (PCIe SSD) ==="

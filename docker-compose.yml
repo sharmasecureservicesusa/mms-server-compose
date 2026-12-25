@@ -34,6 +34,8 @@ services:
     image: ghcr.io/sharmasecureservicesusa/mms-server-compose/saml-forward-auth:latest
     container_name: mms-saml-forward-auth
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
     environment:
       - AUTH_PORT=9000
       - CASDOOR_SAML_ENDPOINT=${CASDOOR_SAML_ENDPOINT:-https://auth.sharmasecure.net/api/acs}
@@ -136,6 +138,30 @@ services:
       retries: 5
 
   # ============================================================================
+  # In-Memory Cache: Redis (PCIe SSD-backed Persistence)
+  # ============================================================================
+  redis:
+    image: redis:7.4-alpine
+    container_name: mms-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:-changeme_redis_password}
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 2gb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - ${DATA_PATH}/redis/data:/data
+    networks:
+      - mms-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-changeme_redis_password}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
   # App: Teldrive (Telegram Cloud Drive Service)
   # ============================================================================
   teldrive:
@@ -182,6 +208,8 @@ services:
     restart: unless-stopped
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     volumes:
       - ${DATA_PATH}/cloudreve/data:/cloudreve/data

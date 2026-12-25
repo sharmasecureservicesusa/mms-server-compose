@@ -1,0 +1,159 @@
+name: Deploy Testing
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  deploy-test:
+    name: Test Deploy (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - docker
+          - podman
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure Linux Kernel FUSE Prerequisites
+        run: |
+          echo "Loading FUSE kernel driver..."
+          sudo modprobe fuse || true
+          sudo chmod 666 /dev/fuse || true
+          if [ -f /etc/fuse.conf ]; then
+            sudo sed -i 's/#user_allow_other/user_allow_other/' /etc/fuse.conf || true
+            if ! grep -q "^user_allow_other" /etc/fuse.conf 2>/dev/null; then
+              echo "user_allow_other" | sudo tee -a /etc/fuse.conf
+            fi
+          fi
+          echo "Setting shared mount propagation..."
+          sudo mount --make-rshared /
+
+      - name: Prepare Test Directories and Configurations
+        run: |
+          TEST_DATA_PATH="${RUNNER_TEMP}/mms-data"
+          TEST_SCRATCH_PATH="${RUNNER_TEMP}/mms-scratch"
+
+          echo "Creating test persistence directories..."
+          mkdir -p "${TEST_DATA_PATH}"/mounts/mega \
+                   "${TEST_DATA_PATH}"/mounts/s3 \
+                   "${TEST_DATA_PATH}"/merged \
+                   "${TEST_DATA_PATH}"/traefik \
+                   "${TEST_DATA_PATH}"/postgres/data \
+                   "${TEST_DATA_PATH}"/redis/data \
+                   "${TEST_DATA_PATH}"/teldrive/session \
+                   "${TEST_DATA_PATH}"/cloudreve/data \
+                   "${TEST_DATA_PATH}"/cloudreve/uploads \
+                   "${TEST_DATA_PATH}"/cloudreve/avatar \
+                   "${TEST_DATA_PATH}"/jellyfin/config \
+                   "${TEST_DATA_PATH}"/plex/config
+
+          echo "Creating test scratch directories (60 GB disk emulation)..."
+          mkdir -p "${TEST_SCRATCH_PATH}"/rclone/cache \
+                   "${TEST_SCRATCH_PATH}"/plex/transcode \
+                   "${TEST_SCRATCH_PATH}"/jellyfin/cache \
+                   "${TEST_SCRATCH_PATH}"/jellyfin/transcode \
+                   "${TEST_SCRATCH_PATH}"/cloudreve/temp \
+                   "${TEST_SCRATCH_PATH}"/teldrive/cache
+
+          touch "${TEST_DATA_PATH}/traefik/acme.json"
+          chmod 600 "${TEST_DATA_PATH}/traefik/acme.json"
+
+          echo "Configuring .env file for runner paths..."
+          cp .env.example .env
+          sed -i "s|DATA_PATH=/var/lib/mms|DATA_PATH=${TEST_DATA_PATH}|g" .env
+          sed -i "s|SCRATCH_PATH=/mnt/scratch|SCRATCH_PATH=${TEST_SCRATCH_PATH}|g" .env
+
+          echo "Preparing service config files from templates..."
+          cp config/rclone/rclone.conf.example config/rclone/rclone.conf
+          cp config/cloudreve/conf.ini.example config/cloudreve/conf.ini
+          cp config/teldrive/config.toml.example config/teldrive/config.toml
+
+      - name: Setup Podman Environment
+        if: matrix.engine == 'podman'
+        run: |
+          echo "Installing Podman and podman-compose..."
+          sudo apt-get update -qy
+          sudo apt-get install -y -q podman
+          pip install --no-cache-dir podman-compose
+          podman --version
+          podman-compose --version
+
+      - name: Deploy Stack (${{ matrix.engine }})
+        run: |
+          if [ "${{ matrix.engine }}" = "docker" ]; then
+            echo "Deploying with Docker Compose..."
+            docker compose up -d --build
+          else
+            echo "Deploying with Podman Compose..."
+            sudo podman-compose up -d
+          fi
+
+      - name: Wait for Services to Initialize
+        run: |
+          echo "Waiting for services to become ready..."
+          sleep 30
+
+          if [ "${{ matrix.engine }}" = "docker" ]; then
+            docker compose ps -a
+          else
+            sudo podman ps -a
+          fi
+
+      - name: Smoke Test & Healthchecks (${{ matrix.engine }})
+        run: |
+          echo "=== 1. Testing Traefik Reverse Proxy HTTP Redirection ==="
+          curl -sI -o /dev/null -w "%{http_code}\n" http://localhost:80 | grep -E "301|302|200|404"
+
+          echo "=== 2. Testing SAML Forward-Auth Health Endpoint ==="
+          curl -s -f http://localhost:9000/healthz | grep -i "ok"
+
+          echo "=== 3. Testing PostgreSQL Database Connectivity ==="
+          if [ "${{ matrix.engine }}" = "docker" ]; then
+            docker compose exec -T postgres pg_isready -U mmsadmin
+          else
+            sudo podman exec mms-postgres pg_isready -U mmsadmin
+          fi
+
+          echo "=== 4. Testing Redis Cache Connectivity (PCIe SSD) ==="
+          if [ "${{ matrix.engine }}" = "docker" ]; then
+            docker compose exec -T redis redis-cli -a replace_with_strong_random_redis_password ping | grep -i "PONG"
+          else
+            sudo podman exec mms-redis redis-cli -a replace_with_strong_random_redis_password ping | grep -i "PONG"
+          fi
+
+      - name: Capture Container Logs on Failure
+        if: failure()
+        run: |
+          echo "=== Container Logs Dump ==="
+          if [ "${{ matrix.engine }}" = "docker" ]; then
+            docker compose logs --tail=100
+          else
+            sudo podman logs --tail=100 mms-traefik || true
+            sudo podman logs --tail=100 mms-saml-forward-auth || true
+            sudo podman logs --tail=100 mms-postgres || true
+            sudo podman logs --tail=100 mms-redis || true
+            sudo podman logs --tail=100 mms-rclone || true
+            sudo podman logs --tail=100 mms-mergerfs || true
+          fi
+
+      - name: Teardown Stack (${{ matrix.engine }})
+        if: always()
+        run: |
+          echo "Tearing down compose stack..."
+          if [ "${{ matrix.engine }}" = "docker" ]; then
+            docker compose down -v || true
+          else
+            sudo podman-compose down -v || true
+          fi

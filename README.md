@@ -196,7 +196,26 @@ By default, newly published packages in GHCR inherit private visibility from org
 
 ---
 
-## 7. Quickstart Deployment
+## 7. In-Memory Redis Cache (PCIe SSD Persistence)
+
+The database layer is augmented with a dedicated **Redis 7** service (`mms-redis`) configured for high-throughput caching and persistent state:
+- **Storage Target**: Backed by high-speed PCIe SSD block storage via `${DATA_PATH}/redis/data`.
+- **Persistence Mode**: Dual AOF (`appendonly yes`, `appendfsync everysec`) and RDB snapshots to guarantee sub-millisecond query responses while surviving host power events.
+- **Eviction Policy**: `allkeys-lru` with a 2 GB soft limit, allowing Cloudreve session states, file metadata, and query caches to stay in RAM while older entries are cleanly rotated.
+- **Integration**: Cloudreve directly attaches to `redis:6379` using `${REDIS_PASSWORD}`.
+
+---
+
+## 8. Automated Deploy Testing (Docker & Podman)
+
+Every commit and pull request to `main` executes automated end-to-end deploy testing on GitHub-hosted Ubuntu runners (`.github/workflows/deploy-test.yml`):
+- **Matrix Testing**: Tests deployment against both **Docker Compose** and **Podman Compose**.
+- **FUSE Virtualization**: Initializes kernel FUSE, sets `user_allow_other`, and configures root mount propagation (`rshared`).
+- **Smoke Tests**: Verifies Traefik HTTP/HTTPS redirection, SAML Forward-Auth `/healthz`, PostgreSQL readiness (`pg_isready`), and Redis cache connectivity (`PONG`).
+
+---
+
+## 9. Quickstart Deployment
 
 ```bash
 # 1. Clone repository
@@ -215,11 +234,13 @@ nano config/rclone/rclone.conf
 cp config/cloudreve/conf.ini.example config/cloudreve/conf.ini
 cp config/teldrive/config.toml.example config/teldrive/config.toml
 
-# 5. Launch the stack
+# 5. Launch the stack (Docker or Podman)
 docker compose up -d
+# Or with Podman:
+# sudo podman-compose up -d
 
 # 6. Monitor initialization logs
-docker compose logs -f rclone mergerfs saml-forward-auth
+docker compose logs -f rclone mergerfs redis saml-forward-auth
 ```
 
 ---

@@ -19,6 +19,6 @@ AllowHeaders = *
 AllowCredentials = true
 
 [Redis]
-Server = redis:6339
-Password = 
+Server = redis:6379
+Password = YOUR_SECURE_REDIS_PASSWORD
 DB = 0

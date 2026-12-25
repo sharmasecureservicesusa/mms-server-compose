@@ -15,6 +15,7 @@ jobs:
   deploy-test:
     name: Test Deploy (${{ matrix.engine }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -83,21 +84,21 @@ jobs:
       - name: Setup Podman Environment
         if: matrix.engine == 'podman'
         run: |
-          echo "Installing Podman and podman-compose..."
+          echo "Setting up Podman service and socket..."
           sudo apt-get update -qy
           sudo apt-get install -y -q podman
-          sudo pip3 install --no-cache-dir --break-system-packages podman-compose
-          podman --version
-          sudo podman-compose --version
+          sudo systemctl start podman.socket || sudo podman system service --time=0 unix:///run/podman/podman.sock &
+          sleep 3
+          sudo podman version
 
       - name: Deploy Stack (${{ matrix.engine }})
         run: |
           if [ "${{ matrix.engine }}" = "docker" ]; then
-            echo "Deploying with Docker Compose..."
+            echo "Deploying with Docker Engine..."
             docker compose up -d --build
           else
-            echo "Deploying with Podman Compose..."
-            sudo podman-compose up -d
+            echo "Deploying with Podman Engine (via Podman Docker API Socket)..."
+            sudo DOCKER_HOST="unix:///run/podman/podman.sock" docker compose up -d --build
           fi
 
       - name: Wait for Services to Initialize
@@ -108,6 +109,7 @@ jobs:
           if [ "${{ matrix.engine }}" = "docker" ]; then
             docker compose ps -a
           else
+            sudo DOCKER_HOST="unix:///run/podman/podman.sock" docker compose ps -a
             sudo podman ps -a
           fi
 
@@ -137,14 +139,14 @@ jobs:
           if [ "${{ matrix.engine }}" = "docker" ]; then
             docker compose exec -T postgres pg_isready -U mmsadmin -d mms
           else
-            sudo podman exec mms-postgres pg_isready -U mmsadmin -d mms
+            sudo DOCKER_HOST="unix:///run/podman/podman.sock" docker compose exec -T postgres pg_isready -U mmsadmin -d mms
           fi
 
           echo "=== 4. Testing Redis Cache Connectivity (PCIe SSD) ==="
           if [ "${{ matrix.engine }}" = "docker" ]; then
             docker compose exec -T redis redis-cli -a replace_with_strong_random_redis_password ping | grep -i "PONG"
           else
-            sudo podman exec mms-redis redis-cli -a replace_with_strong_random_redis_password ping | grep -i "PONG"
+            sudo DOCKER_HOST="unix:///run/podman/podman.sock" docker compose exec -T redis redis-cli -a replace_with_strong_random_redis_password ping | grep -i "PONG"
           fi
 
       - name: Capture Container Logs on Failure
@@ -154,6 +156,7 @@ jobs:
           if [ "${{ matrix.engine }}" = "docker" ]; then
             docker compose logs --tail=100
           else
+            sudo DOCKER_HOST="unix:///run/podman/podman.sock" docker compose logs --tail=100 || true
             sudo podman logs --tail=100 mms-traefik || true
             sudo podman logs --tail=100 mms-saml-forward-auth || true
             sudo podman logs --tail=100 mms-postgres || true
@@ -169,5 +172,5 @@ jobs:
           if [ "${{ matrix.engine }}" = "docker" ]; then
             docker compose down -v || true
           else
-            sudo podman-compose down -v || true
+            sudo DOCKER_HOST="unix:///run/podman/podman.sock" docker compose down -v || true
           fi

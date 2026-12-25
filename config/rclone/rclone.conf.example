@@ -1,0 +1,26 @@
+# Rclone Configuration Example for MMS Server Compose
+# Copy this file to rclone.conf and fill in your credentials.
+
+[mega]
+type = mega
+user = your-mega-email@example.com
+pass = your-obscured-mega-password
+# To generate obscured password: rclone obscure "your-password"
+
+[s3]
+type = s3
+provider = Other
+env_auth = false
+access_key_id = YOUR_S3_S4_ACCESS_KEY
+secret_access_key = YOUR_S3_S4_SECRET_KEY
+endpoint = https://s4.your-storage-provider.com
+region = auto
+acl = private
+force_path_style = true
+
+[teldrive]
+type = webdav
+url = http://teldrive:8080/ui/
+vendor = other
+user = your_teldrive_username
+pass = your_obscured_teldrive_password

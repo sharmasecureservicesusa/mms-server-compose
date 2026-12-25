@@ -1,0 +1,307 @@
+services:
+  # ============================================================================
+  # Reverse Proxy & SSL Termination
+  # ============================================================================
+  traefik:
+    image: traefik:v3.2.3
+    container_name: mms-traefik
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./config/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./config/traefik/dynamic:/etc/traefik/dynamic:ro
+      - ${DATA_PATH}/traefik/acme.json:/etc/traefik/acme.json
+    networks:
+      - mms-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik-dash.rule=Host(`traefik.${DOMAIN}`)"
+      - "traefik.http.routers.traefik-dash.service=api@internal"
+      - "traefik.http.routers.traefik-dash.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dash.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-dash.middlewares=saml-auth@file,secure-headers@file"
+
+  # ============================================================================
+  # SAML 2.0 Forward-Auth Bridge (Casdoor on Tencent Cloud)
+  # ============================================================================
+  saml-forward-auth:
+    build:
+      context: ./docker/saml-forward-auth
+      dockerfile: Dockerfile
+    image: ghcr.io/sharmasecureservicesusa/mms-server-compose/saml-forward-auth:latest
+    container_name: mms-saml-forward-auth
+    restart: unless-stopped
+    environment:
+      - AUTH_PORT=9000
+      - CASDOOR_SAML_ENDPOINT=${CASDOOR_SAML_ENDPOINT:-https://auth.sharmasecure.net/api/acs}
+      - SAML_ENTITY_ID=${SAML_ENTITY_ID:-urn:mms:server:saml}
+      - SAML_ACS_URL=${SAML_ACS_URL:-https://auth-sso.sharmasecure.net/saml/acs}
+      - COOKIE_NAME=_mms_saml_session
+      - COOKIE_SECRET=${COOKIE_SECRET:-change-this-to-a-secure-random-secret-key-in-production}
+      - COOKIE_DOMAIN=${COOKIE_DOMAIN:-.sharmasecure.net}
+      - SESSION_LIFETIME_SECONDS=${SESSION_LIFETIME_SECONDS:-86400}
+    networks:
+      - mms-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.saml-auth.rule=Host(`${AUTH_DOMAIN}`)"
+      - "traefik.http.routers.saml-auth.entrypoints=websecure"
+      - "traefik.http.routers.saml-auth.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.saml-auth.service=saml-auth-svc"
+      - "traefik.http.services.saml-auth-svc.loadbalancer.server.port=9000"
+
+  # ============================================================================
+  # Storage Layer: Rclone Multi-Cloud Mount (MEGA & S3/S4)
+  # ============================================================================
+  rclone:
+    build:
+      context: ./docker/rclone
+      dockerfile: Dockerfile
+    image: ghcr.io/sharmasecureservicesusa/mms-server-compose/rclone:latest
+    container_name: mms-rclone
+    restart: unless-stopped
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse:rwm
+    security_opt:
+      - apparmor:unconfined
+    environment:
+      - RCLONE_CONFIG_FILE=/config/rclone/rclone.conf
+      - RCLONE_CACHE_DIR=/scratch/rclone/cache
+      - RCLONE_VFS_CACHE_MAX_SIZE=${RCLONE_VFS_CACHE_MAX_SIZE:-45G}
+      - RCLONE_VFS_CACHE_MAX_AGE=${RCLONE_VFS_CACHE_MAX_AGE:-24h}
+      - RCLONE_BUFFER_SIZE=${RCLONE_BUFFER_SIZE:-64M}
+      - RCLONE_LOG_LEVEL=${RCLONE_LOG_LEVEL:-INFO}
+      - RCLONE_MEGA_REMOTE=${RCLONE_MEGA_REMOTE:-mega}
+      - RCLONE_S3_REMOTE=${RCLONE_S3_REMOTE:-s3}
+    volumes:
+      - ./config/rclone:/config/rclone:ro
+      - ${DATA_PATH}/mounts:/mnt/remote:rshared
+      - ${SCRATCH_PATH}/rclone/cache:/scratch/rclone/cache
+    networks:
+      - mms-network
+
+  # ============================================================================
+  # Storage Layer: MergerFS Union Mount
+  # ============================================================================
+  mergerfs:
+    build:
+      context: ./docker/mergerfs
+      dockerfile: Dockerfile
+    image: ghcr.io/sharmasecureservicesusa/mms-server-compose/mergerfs:latest
+    container_name: mms-mergerfs
+    restart: unless-stopped
+    depends_on:
+      rclone:
+        condition: service_healthy
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse:rwm
+    security_opt:
+      - apparmor:unconfined
+    environment:
+      - MERGERFS_BRANCHES=${MERGERFS_BRANCHES:-/mnt/remote/*}
+      - MERGERFS_MOUNT=/mnt/merged
+      - MERGERFS_OPTIONS=${MERGERFS_OPTIONS:-allow_other,use_ino,cache.files=partial,dropcacheonclose=true,category.create=mfs,minfreespace=10G,fsname=mms-mergerfs}
+    volumes:
+      - ${DATA_PATH}/mounts:/mnt/remote:rshared
+      - ${DATA_PATH}/merged:/mnt/merged:rshared
+    networks:
+      - mms-network
+
+  # ============================================================================
+  # Backend Database: PostgreSQL
+  # ============================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: mms-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-mmsadmin}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-changeme_postgres_password}
+      - POSTGRES_DB=${POSTGRES_DB:-mms}
+    volumes:
+      - ${DATA_PATH}/postgres/data:/var/lib/postgresql/data
+    networks:
+      - mms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mmsadmin}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
+  # App: Teldrive (Telegram Cloud Drive Service)
+  # ============================================================================
+  teldrive:
+    image: ghcr.io/tgdrive/teldrive:1.5.0
+    container_name: mms-teldrive
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - TELDRIVE_SERVER_PORT=8080
+      - TELDRIVE_JWT_SECRET=${TELDRIVE_JWT_SECRET:-changeme_jwt_secret_min_32_chars}
+      - TELDRIVE_DB_DATA_SOURCE=postgres://${POSTGRES_USER:-mmsadmin}:${POSTGRES_PASSWORD:-changeme_postgres_password}@postgres:5432/${POSTGRES_DB:-mms}?sslmode=disable
+      - TELDRIVE_TG_APP_ID=${TELDRIVE_TG_APP_ID:-0}
+      - TELDRIVE_TG_APP_HASH=${TELDRIVE_TG_APP_HASH:-none}
+    volumes:
+      - ${DATA_PATH}/teldrive/session:/app/session
+      - ${SCRATCH_PATH}/teldrive/cache:/app/cache
+      - ./config/teldrive/config.toml:/etc/teldrive/config.toml:ro
+    networks:
+      - mms-network
+    labels:
+      - "traefik.enable=true"
+      # Browser UI gated by SAML SSO
+      - "traefik.http.routers.teldrive-web.rule=Host(`teldrive.${DOMAIN}`)"
+      - "traefik.http.routers.teldrive-web.entrypoints=websecure"
+      - "traefik.http.routers.teldrive-web.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.teldrive-web.middlewares=saml-auth@file,secure-headers@file"
+      - "traefik.http.routers.teldrive-web.service=teldrive-svc"
+      # Native WebDAV and API bypass
+      - "traefik.http.routers.teldrive-bypass.rule=Host(`teldrive.${DOMAIN}`) && (PathPrefix(`/api/`) || PathPrefix(`/ui/`) || HeadersRegexp(`Authorization`, `Bearer .+`))"
+      - "traefik.http.routers.teldrive-bypass.entrypoints=websecure"
+      - "traefik.http.routers.teldrive-bypass.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.teldrive-bypass.service=teldrive-svc"
+      - "traefik.http.routers.teldrive-bypass.priority=100"
+      - "traefik.http.services.teldrive-svc.loadbalancer.server.port=8080"
+
+  # ============================================================================
+  # App: Cloudreve (Self-hosted Multi-Cloud Drive)
+  # ============================================================================
+  cloudreve:
+    image: cloudreve/cloudreve:3.8.3
+    container_name: mms-cloudreve
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ${DATA_PATH}/cloudreve/data:/cloudreve/data
+      - ${DATA_PATH}/cloudreve/uploads:/cloudreve/uploads
+      - ${DATA_PATH}/cloudreve/avatar:/cloudreve/avatar
+      - ${SCRATCH_PATH}/cloudreve/temp:/scratch/temp
+      - ./config/cloudreve/conf.ini:/cloudreve/conf.ini:ro
+    networks:
+      - mms-network
+    labels:
+      - "traefik.enable=true"
+      # Browser UI gated by SAML SSO
+      - "traefik.http.routers.cloudreve-web.rule=Host(`cloudreve.${DOMAIN}`)"
+      - "traefik.http.routers.cloudreve-web.entrypoints=websecure"
+      - "traefik.http.routers.cloudreve-web.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.cloudreve-web.middlewares=saml-auth@file,secure-headers@file"
+      - "traefik.http.routers.cloudreve-web.service=cloudreve-svc"
+      # WebDAV and raw file download bypass
+      - "traefik.http.routers.cloudreve-bypass.rule=Host(`cloudreve.${DOMAIN}`) && (PathPrefix(`/dav`) || PathPrefix(`/webdav`) || PathPrefix(`/api/v1/file/download`) || HeadersRegexp(`Authorization`, `Bearer .+`))"
+      - "traefik.http.routers.cloudreve-bypass.entrypoints=websecure"
+      - "traefik.http.routers.cloudreve-bypass.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.cloudreve-bypass.service=cloudreve-svc"
+      - "traefik.http.routers.cloudreve-bypass.priority=100"
+      - "traefik.http.services.cloudreve-svc.loadbalancer.server.port=5212"
+
+  # ============================================================================
+  # Media Server: Jellyfin
+  # ============================================================================
+  jellyfin:
+    image: jellyfin/jellyfin:10.10.3
+    container_name: mms-jellyfin
+    restart: unless-stopped
+    depends_on:
+      mergerfs:
+        condition: service_started
+    environment:
+      - JELLYFIN_PublishedServerUrl=https://jellyfin.${DOMAIN}
+      - TZ=${TZ:-America/Vancouver}
+    volumes:
+      - ${DATA_PATH}/merged:/media:ro,rshared
+      - ${DATA_PATH}/jellyfin/config:/config
+      - ${SCRATCH_PATH}/jellyfin/cache:/cache
+      - ${SCRATCH_PATH}/jellyfin/transcode:/transcode
+    # Hardware transcoding hooks (Intel QSV / AMD VA-API / NVIDIA)
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    networks:
+      - mms-network
+    labels:
+      - "traefik.enable=true"
+      # Web client gated by SAML SSO
+      - "traefik.http.routers.jellyfin-web.rule=Host(`jellyfin.${DOMAIN}`)"
+      - "traefik.http.routers.jellyfin-web.entrypoints=websecure"
+      - "traefik.http.routers.jellyfin-web.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.jellyfin-web.middlewares=saml-auth@file,secure-headers@file"
+      - "traefik.http.routers.jellyfin-web.service=jellyfin-svc"
+      # Native Jellyfin client bypass (X-Emby-Token / MediaBrowser Auth header / API login)
+      - "traefik.http.routers.jellyfin-bypass.rule=Host(`jellyfin.${DOMAIN}`) && (HeadersRegexp(`X-Emby-Token`, `.+`) || HeadersRegexp(`Authorization`, `MediaBrowser.*`) || PathPrefix(`/Users/authenticatebyname`) || PathPrefix(`/System/Info/Public`) || PathPrefix(`/Branding/Configuration`))"
+      - "traefik.http.routers.jellyfin-bypass.entrypoints=websecure"
+      - "traefik.http.routers.jellyfin-bypass.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.jellyfin-bypass.service=jellyfin-svc"
+      - "traefik.http.routers.jellyfin-bypass.priority=100"
+      - "traefik.http.services.jellyfin-svc.loadbalancer.server.port=8096"
+
+  # ============================================================================
+  # Media Server: Plex Media Server
+  # ============================================================================
+  plex:
+    image: plexinc/pms-docker:1.41.3.9314-a0bfb8370
+    container_name: mms-plex
+    restart: unless-stopped
+    depends_on:
+      mergerfs:
+        condition: service_started
+    environment:
+      - TZ=${TZ:-America/Vancouver}
+      - PLEX_CLAIM=${PLEX_CLAIM:-}
+      - ADVERTISE_IP=${PLEX_ADVERTISE_URL:-https://plex.sharmasecure.net:443}
+      - PLEX_UID=${PUID:-1000}
+      - PLEX_GID=${PGID:-1000}
+    volumes:
+      - ${DATA_PATH}/merged:/media:ro,rshared
+      - ${DATA_PATH}/plex/config:/config
+      - ${SCRATCH_PATH}/plex/transcode:/transcode
+    # Hardware transcoding hooks (Intel QSV / AMD VA-API / NVIDIA)
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    networks:
+      - mms-network
+    labels:
+      - "traefik.enable=true"
+      # Web client gated by SAML SSO
+      - "traefik.http.routers.plex-web.rule=Host(`plex.${DOMAIN}`)"
+      - "traefik.http.routers.plex-web.entrypoints=websecure"
+      - "traefik.http.routers.plex-web.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.plex-web.middlewares=saml-auth@file,secure-headers@file"
+      - "traefik.http.routers.plex-web.service=plex-svc"
+      # Native Plex client bypass (Apple TV, Roku, Smart TVs with X-Plex-Token)
+      - "traefik.http.routers.plex-bypass.rule=Host(`plex.${DOMAIN}`) && (HeadersRegexp(`X-Plex-Token`, `.+`) || QueryRegexp(`X-Plex-Token`, `.+`) || PathPrefix(`/video/:/transcode/universal`) || PathPrefix(`/media/providers`) || PathPrefix(`/:/timeline`))"
+      - "traefik.http.routers.plex-bypass.entrypoints=websecure"
+      - "traefik.http.routers.plex-bypass.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.plex-bypass.service=plex-svc"
+      - "traefik.http.routers.plex-bypass.priority=100"
+      - "traefik.http.services.plex-svc.loadbalancer.server.port=32400"
+
+networks:
+  mms-network:
+    driver: bridge
+    name: mms-network

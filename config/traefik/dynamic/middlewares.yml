@@ -1,0 +1,25 @@
+http:
+  middlewares:
+    saml-auth:
+      forwardAuth:
+        address: "http://saml-forward-auth:9000/verify"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - "X-Auth-User"
+          - "X-Auth-Email"
+          - "X-Auth-Name"
+          - "X-Auth-Groups"
+
+    secure-headers:
+      headers:
+        sslRedirect: true
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        contentTypeNosniff: true
+        browserXssFilter: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        customFrameOptionsValue: "SAMEORIGIN"
+
+    mms-compress:
+      compress: {}

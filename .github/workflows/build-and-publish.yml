@@ -1,0 +1,104 @@
+name: Build and Publish Multi-Arch Container Images
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  preflight-secret-check:
+    name: Verify Docker Hub Credentials
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate DOCKERHUB_TOKEN_SBXEN
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_SBXEN }}
+        run: |
+          if [ -z "${DOCKERHUB_TOKEN}" ]; then
+            echo "::error::Organization secret 'DOCKERHUB_TOKEN_SBXEN' is missing or lacks repository access!"
+            echo "===================================================================================="
+            echo "FATAL: DOCKERHUB_TOKEN_SBXEN is not configured or not shared with this repository."
+            echo ""
+            echo "To fix this issue:"
+            echo "  1. Navigate to your GitHub Organization settings:"
+            echo "     https://github.com/organizations/sharmasecureservicesusa/settings/secrets/actions"
+            echo "  2. Click on the 'DOCKERHUB_TOKEN_SBXEN' secret."
+            echo "  3. Under 'Repository access', ensure 'sharmasecureservicesusa/mms-server-compose'"
+            echo "     is added to the allowed repositories list (or select 'All repositories')."
+            echo "  4. Verify the secret value contains a valid Docker Hub Personal Access Token (PAT)"
+            echo "     generated for username 'sharmasecureservicesusa' with Read/Write/Delete permissions."
+            echo "===================================================================================="
+            exit 1
+          fi
+          echo "Secret DOCKERHUB_TOKEN_SBXEN is present and accessible."
+
+  build-and-publish:
+    name: Build & Publish (${{ matrix.component.name }})
+    needs: [preflight-secret-check]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component:
+          - name: rclone
+            context: ./docker/rclone
+          - name: mergerfs
+            context: ./docker/mergerfs
+          - name: saml-forward-auth
+            context: ./docker/saml-forward-auth
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (Multi-Arch Emulation)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: sharmasecureservicesusa
+          password: ${{ secrets.DOCKERHUB_TOKEN_SBXEN }}
+
+      - name: Extract Docker Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ghcr.io/sharmasecureservicesusa/mms-server-compose/${{ matrix.component.name }}
+            docker.io/sharmasecureservicesusa/${{ matrix.component.name }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short,prefix=sha-
+            type=ref,event=branch
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and Push Multi-Arch Images
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.component.context }}
+          file: ${{ matrix.component.context }}/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

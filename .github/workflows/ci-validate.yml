@@ -1,0 +1,85 @@
+name: CI Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose-validation:
+    name: Validate Docker Compose
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Environment File
+        run: |
+          cp .env.example .env
+
+      - name: Validate Compose Config
+        run: |
+          docker compose config --quiet
+          echo "docker-compose.yml configuration is valid."
+
+  hadolint:
+    name: Lint Dockerfiles (Hadolint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Run Hadolint on Custom Dockerfiles
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          recursive: true
+          dockerfile: "docker/*/Dockerfile"
+          failure-threshold: error
+
+  shellcheck:
+    name: Lint Shell Scripts (ShellCheck)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Run ShellCheck
+        run: |
+          find docker -type f -name "*.sh" -print0 | xargs -0 -r shellcheck -s sh -e SC1091
+
+  syntax-validation:
+    name: Validate YAML and JSON Syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linting Tools
+        run: |
+          pip install --no-cache-dir yamllint
+
+      - name: Validate YAML Files
+        run: |
+          yamllint -c .yamllint.yml .
+
+      - name: Validate JSON Files
+        run: |
+          python3 -c "
+          import json, glob, sys
+          json_files = glob.glob('**/*.json', recursive=True)
+          for f in json_files:
+              with open(f, 'r') as fp:
+                  json.load(fp)
+                  print(f'JSON OK: {f}')
+          "

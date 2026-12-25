@@ -1,0 +1,18 @@
+[server]
+port = 8080
+grace_period = "15s"
+
+[jwt]
+secret = "YOUR_TELDRIVE_JWT_SECRET_KEY_MIN_32_CHARS"
+session_duration = "720h"
+
+[db]
+data_source = "postgres://teldrive:YOUR_DB_PASSWORD@postgres:5432/teldrive?sslmode=disable"
+pool_size = 20
+
+[tg]
+app_id = 1234567
+app_hash = "your_telegram_app_hash_here"
+rate_limit = true
+rate = 10
+uploads_encryption_key = "YOUR_HEX_ENCRYPTION_KEY"

@@ -1,0 +1,77 @@
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+*.env
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
+*.cert
+secrets/
+saml/keys/
+saml/*.key
+saml/*.pem
+
+# Rclone configuration and runtime cache
+rclone.conf
+*.rclone.conf
+rclone/rclone.conf
+rclone/cache/
+rclone/logs/
+
+# Teldrive runtime, database, session files & tokens
+teldrive.db
+teldrive.db-*
+teldrive.token
+*.session
+*.session-journal
+teldrive/data/
+teldrive/session/
+teldrive/teldrive.db
+
+# Cloudreve runtime, data, and database
+cloudreve/cloudreve.db
+cloudreve/data/
+cloudreve/uploads/
+cloudreve/avatar/
+
+# Jellyfin & Plex runtime cache and transcode directories
+jellyfin/config/
+jellyfin/cache/
+jellyfin/transcode/
+jellyfin/transcodes/
+plex/config/
+plex/transcode/
+plex/transcodes/
+
+# Reverse proxy certificates, runtime data, and secrets
+traefik/acme.json
+traefik/certs/
+caddy/data/
+caddy/config/
+
+# Storage mounts and scratch cache (60GB scratch / mergerfs union mounts)
+mnt/
+mounts/
+scratch/
+cache/
+transcode/
+data/
+
+# OS and Editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.log
+__pycache__/
+*.py[cod]
+
+# Workspace environment artifacts
+.npm-global/
+node_modules/

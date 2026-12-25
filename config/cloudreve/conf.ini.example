@@ -1,0 +1,24 @@
+[System]
+Mode = master
+Listen = :5212
+SessionSecret = YOUR_SECURE_SESSION_SECRET_KEY_HERE
+HashIDSalt = YOUR_SECURE_HASH_ID_SALT_HERE
+
+[Database]
+Type = mysql
+User = cloudreve
+Password = YOUR_CLOUDREVE_DB_PASSWORD
+Host = postgres:5432
+Name = cloudreve
+TablePrefix = cd_
+
+[CORS]
+AllowOrigins = *
+AllowMethods = GET,POST,PUT,PATCH,DELETE,OPTIONS
+AllowHeaders = *
+AllowCredentials = true
+
+[Redis]
+Server = redis:6339
+Password = 
+DB = 0

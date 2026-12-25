@@ -7,9 +7,10 @@ services:
     container_name: mms-traefik
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
     environment:
+      - TRAEFIK_PROVIDERS_DOCKER_APIVERSION=1.44
       - DOCKER_API_VERSION=1.44
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -56,6 +57,12 @@ services:
       - "traefik.http.routers.saml-auth.tls.certresolver=letsencrypt"
       - "traefik.http.routers.saml-auth.service=saml-auth-svc"
       - "traefik.http.services.saml-auth-svc.loadbalancer.server.port=9000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # ============================================================================
   # Storage Layer: Rclone Multi-Cloud Mount (MEGA & S3/S4)
@@ -88,6 +95,12 @@ services:
       - ${SCRATCH_PATH}/rclone/cache:/scratch/rclone/cache
     networks:
       - mms-network
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'rclone mount' > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # ============================================================================
   # Storage Layer: MergerFS Union Mount
@@ -117,6 +130,12 @@ services:
       - ${DATA_PATH}/merged:/mnt/merged:rshared
     networks:
       - mms-network
+    healthcheck:
+      test: ["CMD-SHELL", "mountpoint -q /mnt/merged || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # ============================================================================
   # Backend Database: PostgreSQL

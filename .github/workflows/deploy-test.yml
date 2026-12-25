@@ -93,6 +93,10 @@ jobs:
 
       - name: Deploy Stack (${{ matrix.engine }})
         run: |
+          echo "Ensuring host web ports are free..."
+          sudo fuser -k 80/tcp 443/tcp 2>/dev/null || true
+          sudo systemctl stop nginx apache2 caddy 2>/dev/null || true
+
           if [ "${{ matrix.engine }}" = "docker" ]; then
             echo "Deploying with Docker Engine..."
             docker compose up -d --build
